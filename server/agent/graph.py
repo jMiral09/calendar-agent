@@ -1,22 +1,30 @@
 from typing import TypedDict, Annotated
+from langchain_core.messages import SystemMessage
 from langgraph.graph.message import add_messages
 from langgraph.graph import StateGraph, START, END
 
 from langgraph.prebuilt import ToolNode
-from agent.tools import (check_calendar, create_event)
+from agent.tools import check_calendar, propose_event
 from llm import llm
 
 tools = [
-    check_calendar, create_event
+    check_calendar, propose_event
 ]
 
 llm_with_tools = llm.bind_tools(tools)
+system_message = SystemMessage(content=(
+    "You are a Google Calendar assistant. The calendar timezone is Asia/Manila. "
+    "Ask for any missing event title, date, or time before proposing an event. "
+    "For every event creation request, use propose_event, which only prepares a proposal. "
+    "Never claim an event was created until the user has confirmed it and the server "
+    "reports success. Tell the user to use the confirmation controls in the chat."
+))
 
 class AgentState(TypedDict):
     messages: Annotated[list, add_messages]
 
 def call_model(state:AgentState):
-    response = llm_with_tools.invoke(state["messages"])
+    response = llm_with_tools.invoke([system_message, *state["messages"]])
 
     return {
         "messages": [response]

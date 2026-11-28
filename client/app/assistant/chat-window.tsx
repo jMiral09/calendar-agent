@@ -2,27 +2,35 @@
 
 import {useState, useRef, useEffect, KeyboardEvent} from 'react';
 import ReactMarkdown from 'react-markdown';
-import { IconCalendarEvent, IconMail, IconRobotFace, IconSend} from '@tabler/icons-react';
-import type { ChatEntry, ChatResponseBody } from '@/lib/types';
-
-
-function getIcon(text:string):typeof IconCalendarEvent{
-    if(/calendar|event|schedule/i.test(text)) return IconCalendarEvent;
-    if (/event|mail/i.test(text)) return IconMail;
-
-    return IconRobotFace
-}
+import {
+    IconArrowUp,
+    IconCalendarEvent,
+    IconSparkles,
+} from '@tabler/icons-react';
+import type {
+    ChatEntry,
+    ChatResponseBody,
+    ConfirmationResponseBody,
+    PendingCalendarConfirmation,
+} from '@/lib/types';
 
 export default function ChatWindow(){
     const[message, setMessage] = useState<string>('');
     const[chatLog, setChatLog] = useState<ChatEntry[]>([]);
     const [loading, setLoading] = useState<boolean>(false);
+    const [pendingConfirmations, setPendingConfirmations] = useState<PendingCalendarConfirmation[]>([]);
     const chatEndRef = useRef<HTMLDivElement | null>(null);
+    const suggestions = [
+        'Schedule a standup',
+        'Check my availability',
+        'Summarize today',
+    ];
 
     async function sendMessage():Promise<void>{
         const trimmed = message.trim();
-        if(!trimmed || loading) return;
+        if(!trimmed || loading || pendingConfirmations.length > 0) return;
 
+        const history = chatLog.slice(-20);
         setChatLog(prev =>[...prev,{role:'user', text:trimmed}]);
         setMessage('')
         setLoading(true)
@@ -31,19 +39,69 @@ export default function ChatWindow(){
             const res = await fetch("/api/assistant", {
                 method: 'POST',
                 headers: {'Content-Type': 'application/json'},
-                body: JSON.stringify({message:trimmed})
+                body: JSON.stringify({message:trimmed, history})
             })
 
-            if (!res.ok) throw new Error('Request failed');
+            if (!res.ok) {
+                const data: { error?: string } = await res.json();
+                setChatLog(prev => [
+                    ...prev,
+                    {role: 'assistant', text: data.error ?? `Request failed (${res.status}).`}
+                ]);
+                return;
+            }
             const data: ChatResponseBody = await res.json();
             setChatLog(prev=>[...prev,{role:'assistant', text:data.reply}])
+            setPendingConfirmations(data.pending_confirmations);
         }catch (error) {
-            console.error(error);
+            console.error('Assistant request failed:', error);
             setChatLog(prev=>[
-                ...prev,{role:'assistant', text:'Something went wrong, please try again.'}
+                ...prev,{role:'assistant', text:'Could not reach the assistant service. Please check that the server is running and try again.'}
             ])
         }finally{
             setLoading(false)
+        }
+    }
+
+    async function resolveConfirmation(
+        confirmation: PendingCalendarConfirmation,
+        approved: boolean,
+    ): Promise<void> {
+        if (loading) return;
+        setLoading(true);
+
+        try {
+            const res = await fetch('/api/assistant/confirm', {
+                method: 'POST',
+                headers: {'Content-Type': 'application/json'},
+                body: JSON.stringify({
+                    confirmation_id: confirmation.confirmation_id,
+                    approved,
+                }),
+            });
+
+            if (!res.ok) {
+                const data: { error?: string } = await res.json();
+                setChatLog(prev => [
+                    ...prev,
+                    {role: 'assistant', text: data.error ?? `Confirmation failed (${res.status}).`}
+                ]);
+                return;
+            }
+
+            const data: ConfirmationResponseBody = await res.json();
+            setChatLog(prev => [...prev, {role: 'assistant', text: data.reply}]);
+            setPendingConfirmations(prev =>
+                prev.filter(item => item.confirmation_id !== confirmation.confirmation_id)
+            );
+        } catch (error) {
+            console.error('Calendar confirmation failed:', error);
+            setChatLog(prev => [
+                ...prev,
+                {role: 'assistant', text: 'Could not verify the confirmation result. Check your calendar before trying again.'}
+            ]);
+        } finally {
+            setLoading(false);
         }
     }
 
@@ -52,66 +110,136 @@ export default function ChatWindow(){
     }, [chatLog])
 
 
-    function handleKeyDown(e: KeyboardEvent<HTMLInputElement>):void{
+    function handleKeyDown(e: KeyboardEvent<HTMLTextAreaElement>):void{
         if(e.key === "Enter"){
-            e.preventDefault();
-            sendMessage();
+            if(!e.shiftKey){
+                e.preventDefault();
+                sendMessage();
+            }
         }
     }
 
-
     return (
-        <div className="w-full max-w-md bg-black rounded-xl border border-neutral-200 p-5 flex
-        flex-col h-[560px]">
-            <div className='flex items-center gap-2 pb-3 border-b border-neutral-200'>
-                <IconRobotFace size={18} className='text-blue-600'/>
-                <span className='font-medium text-[15px]'>AI Assistant</span>
-            </div>
+        <section className="chat-shell" aria-label="Calendar assistant">
+            <header className="chat-header">
+                <div className="brand">
+                    <div className="brand-mark" aria-hidden="true">
+                        <IconSparkles size={16} stroke={1.7} />
+                    </div>
+                    <div>
+                        <p className="brand-name">NOVA</p>
+                        <p className="brand-status"><span /> Calendar assistant</p>
+                    </div>
+                </div>
+                <button
+                    className="new-chat"
+                    type="button"
+                    onClick={() => setChatLog([])}
+                    disabled={loading || pendingConfirmations.length > 0}
+                    aria-label="Start new chat"
+                >
+                    New chat
+                </button>
+            </header>
 
-            <div className='flex-1 overflow-y-auto flex flex-col gap-2.5 py-3'>
-                {chatLog.length === 0 && (<p className='text-sm text-neutral-400 text-center mt-10'>
-                    Try : &quot;Schedule a standup tomorrow at 10 am&quot;
-                </p>)}
-
-                {
-                    chatLog.map((entry, i) => {
-                        const BubbleIcon = getIcon(entry.text)
-                        const isUser = entry.role === "user";
-
-                        return(
-                            <div key={i} className={`flex items-center gap-1 px-3 py-2 rounded-lg
-                                text-sm max-w-[85%] leading-relaxed ${isUser ? 'self-end bg-blue-50 text-blue-900' :
-                                `self-start bg-neutral-100 text-neutral-800`}`}>
-                                    {!isUser && <BubbleIcon size={14} className="text-neutral-500
-                                    shrink-0"/>}
-                                    <div>
+            <div className="chat-body">
+                {chatLog.length === 0 ? (
+                    <div className="empty-state">
+                        <div className="orb" aria-hidden="true">
+                            <div className="orb-core"><IconCalendarEvent size={26} stroke={1.4} /></div>
+                        </div>
+                        <p className="eyebrow">Good afternoon</p>
+                        <h1>How can I help<br />with your day?</h1>
+                        <div className="suggestions" aria-label="Suggested prompts">
+                            {suggestions.map((suggestion) => (
+                                <button key={suggestion} type="button" onClick={() => setMessage(suggestion)}>
+                                    {suggestion}
+                                </button>
+                            ))}
+                        </div>
+                    </div>
+                ) : (
+                    <div className="messages" role="log" aria-live="polite">
+                        {chatLog.map((entry, i) => {
+                            const isUser = entry.role === "user";
+                            return (
+                                <div key={i} className={`message-row ${isUser ? "message-user" : "message-assistant"}`}>
+                                    {!isUser && (
+                                        <div className="assistant-avatar" aria-hidden="true">
+                                            <IconSparkles size={13} stroke={1.8} />
+                                        </div>
+                                    )}
+                                    <div className="message-bubble">
                                         {isUser ? entry.text : <ReactMarkdown>{entry.text}</ReactMarkdown>}
                                     </div>
                                 </div>
-                        )
-                    })
-                }
-
-                {
-                    loading && <div className='self-start px-3 py-2 rounded-lg text-sm
-                    bg-neutral-100 text-neutral-400'>
-                        Thinking...
-                        </div>
-                }
-
-                <div ref={chatEndRef}></div>
+                            );
+                        })}
+                        {pendingConfirmations.map((confirmation) => (
+                            <div className="confirmation-card" key={confirmation.confirmation_id}>
+                                <div className="confirmation-copy">
+                                    <p className="confirmation-label">Ready to add to your calendar?</p>
+                                    <strong>{confirmation.title}</strong>
+                                    <span>{confirmation.date} at {confirmation.time} · 1 hour · Asia/Manila</span>
+                                </div>
+                                <div className="confirmation-actions">
+                                    <button
+                                        type="button"
+                                        className="confirm-button"
+                                        onClick={() => resolveConfirmation(confirmation, true)}
+                                        disabled={loading}
+                                    >
+                                        Confirm event
+                                    </button>
+                                    <button
+                                        type="button"
+                                        className="cancel-button"
+                                        onClick={() => resolveConfirmation(confirmation, false)}
+                                        disabled={loading}
+                                    >
+                                        Cancel
+                                    </button>
+                                </div>
+                            </div>
+                        ))}
+                        {loading && (
+                            <div className="message-row message-assistant">
+                                <div className="assistant-avatar" aria-hidden="true">
+                                    <IconSparkles size={13} stroke={1.8} />
+                                </div>
+                                <div className="typing" aria-label="Assistant is typing">
+                                    <span /><span /><span />
+                                </div>
+                            </div>
+                        )}
+                        <div ref={chatEndRef} />
+                    </div>
+                )}
             </div>
 
-            <div className='flex gap-2 pt-3 border-t border-neutral-200'>
-                <input type="text" value={message} onChange={(e)=>setMessage(e.target.value)}
-                onKeyDown={handleKeyDown} placeholder='Ask your assistant...' disabled={loading} 
-                className='flex-1 px-3 py-2 rounded-lg border border-neutral-200 text-sm outline-none
-                focus:ring-2 focus:ring-blue-200 disabled:opacity-50'/>
-                <button onClick={sendMessage} disabled={loading} className='px-3.5 rounded-lg
-                border border-neutral-200 bg-white flex items-center justify-center 
-                hover:bg-neutral-50 disabled:opacity-50'><IconSend size={16}/></button>
+            <div className="composer-wrap">
+                <div className="composer">
+                    <textarea
+                        value={message}
+                        onChange={(e) => setMessage(e.target.value)}
+                        onKeyDown={handleKeyDown}
+                        placeholder="Ask anything..."
+                        disabled={loading || pendingConfirmations.length > 0}
+                        rows={1}
+                        aria-label="Message"
+                    />
+                    <button
+                        onClick={sendMessage}
+                        disabled={loading || pendingConfirmations.length > 0 || !message.trim()}
+                        className="send-button"
+                        type="button"
+                        aria-label="Send message"
+                    >
+                        <IconArrowUp size={17} stroke={2} />
+                    </button>
+                </div>
+                <p className="composer-note">NOVA can make changes to your calendar</p>
             </div>
-
-        </div>
+        </section>
     )
 }

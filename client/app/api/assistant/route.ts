@@ -5,14 +5,18 @@ export async function POST(req: NextRequest) {
   try {
     const body: ChatRequestBody = await req.json();
 
-    if (!body.message || typeof body.message !== "string") {
+    if (
+      !body.message ||
+      typeof body.message !== "string" ||
+      !Array.isArray(body.history)
+    ) {
       return NextResponse.json({ error: "Message is required!" }, { status: 400 });
     }
 
     const apiRes = await fetch(`${process.env.FASTAPI_URL}/chat`, {
       method: "POST",
       headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ message: body.message }),
+      body: JSON.stringify({ message: body.message, history: body.history }),
       signal: AbortSignal.timeout(60_000),
     });
 
